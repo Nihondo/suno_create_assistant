@@ -204,9 +204,11 @@ function startAssistant(): () => void {
     }
   };
   document.addEventListener('keydown', onKeyDown, true);
+  const removeLayoutStyles = controller.adapter.installLayoutStyles();
   schedule();
   return () => {
     isDisposed = true;
+    removeLayoutStyles();
     clearTimeout(refreshTimer);
     unobserve();
     controller.dispose();

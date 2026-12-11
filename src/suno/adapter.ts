@@ -128,6 +128,17 @@ function optionHeading(): HTMLElement | undefined {
     .at(0);
 }
 
+// Sliders were `<div role="slider">` until Suno's late-2026 redesign and are
+// now Base UI's native `<input type="range" aria-label>` (confirmed on the
+// live site, 2026-12-12). Match both.
+const SLIDER_ELEMENTS = '[role="slider"], input[type="range"]';
+
+const TITLE_SECTION_ATTRIBUTE = 'data-suno-assistant-title-section';
+
+function sliderSelector(label: string): string {
+  return `[role="slider"][aria-label="${label}"], input[type="range"][aria-label="${label}"]`;
+}
+
 // Ordered from most to least specific so a single relabeled control does not
 // fail the whole lookup: prefer the ancestor that has both known sliders,
 // fall back to any slider, then to any known settings row.
@@ -135,11 +146,11 @@ const PANEL_MATCHERS: Array<(node: HTMLElement) => boolean> = [
   (node) => {
     const weirdnessLabels = getSliderLabels('weirdness');
     const styleLabels = getSliderLabels('styleInfluence');
-    const hasWeirdness = weirdnessLabels.some((l) => node.querySelector(`[role="slider"][aria-label="${l}"]`));
-    const hasStyle = styleLabels.some((l) => node.querySelector(`[role="slider"][aria-label="${l}"]`));
+    const hasWeirdness = weirdnessLabels.some((l) => node.querySelector(sliderSelector(l)));
+    const hasStyle = styleLabels.some((l) => node.querySelector(sliderSelector(l)));
     return hasWeirdness && hasStyle;
   },
-  (node) => !!node.querySelector('[role="slider"]'),
+  (node) => !!node.querySelector(SLIDER_ELEMENTS),
   (node) => !!rowFor(node, 'vocalGender') || !!rowFor(node, 'duration') || !!rowFor(node, 'maxMode'),
 ];
 
@@ -164,11 +175,38 @@ function optionControlsVisible(panel: HTMLElement | undefined): boolean {
   // callers can tell whether the accordion is actually open.
   if (!panel) return false;
   if (slider(panel, 'weirdness') && slider(panel, 'styleInfluence')) return true;
-  if (visible(panel.querySelectorAll<HTMLElement>('[role="slider"]'))) return true;
+  if (visible(panel.querySelectorAll<HTMLElement>(SLIDER_ELEMENTS))) return true;
   return (['vocalGender', 'duration', 'maxMode'] as const).some((key) => {
     const row = rowFor(panel, key);
     return !!row && !!visible(row.querySelectorAll<HTMLButtonElement>('button'));
   });
+}
+
+const OPTION_OPEN_POLL_ATTEMPTS = 20;
+const OPTION_OPEN_POLL_MS = 50;
+
+/**
+ * Opens a collapsed "More Options" disclosure and waits until its controls
+ * are visible. `opened` tells the caller whether it must restore the
+ * collapsed state with closeOptionControls() afterward.
+ */
+async function openOptionControls(): Promise<{ panel: HTMLElement | undefined; opened: boolean }> {
+  let panel = optionPanel();
+  const heading = optionHeading();
+  if (optionControlsVisible(panel) || !heading || isDisabled(heading)) return { panel, opened: false };
+  heading.click();
+  for (let attempt = 0; attempt < OPTION_OPEN_POLL_ATTEMPTS && !optionControlsVisible(panel); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, OPTION_OPEN_POLL_MS));
+    panel = optionPanel();
+  }
+  return { panel, opened: true };
+}
+
+// Re-queries the heading: Suno can replace the options subtree while fields
+// are being applied, so the reference used to open it may be detached.
+function closeOptionControls(): void {
+  const heading = optionHeading();
+  if (heading && isOptionExpanded(heading)) heading.click();
 }
 
 // Reads every option control from an already-open panel. Pure DOM reads, so
@@ -188,8 +226,8 @@ function readOptionControls(panel: HTMLElement): OtherOptionsCapture {
   readField('vocalGender', !!vocalRow, () => {
     const maleButtons = getAllHostLocales().map((l) => l.rows.vocalGender.male);
     const femaleButtons = getAllHostLocales().map((l) => l.rows.vocalGender.female);
-    const isMale = maleButtons.some((bText) => selected(rowButton(panel, 'vocalGender', bText)));
-    const isFemale = femaleButtons.some((bText) => selected(rowButton(panel, 'vocalGender', bText)));
+    const isMale = maleButtons.some((bText) => selected(rowChoice(panel, 'vocalGender', bText)));
+    const isFemale = femaleButtons.some((bText) => selected(rowChoice(panel, 'vocalGender', bText)));
     if (isMale) snapshot.vocalGender = 'male';
     if (isFemale) snapshot.vocalGender = 'female';
   });
@@ -197,40 +235,44 @@ function readOptionControls(panel: HTMLElement): OtherOptionsCapture {
   const durationRow = rowFor(panel, 'duration');
   readField('duration', !!durationRow, () => {
     const customButtons = getAllHostLocales().map((l) => l.rows.duration.custom);
-    const isCustom = customButtons.some((bText) => selected(rowButton(panel, 'duration', bText)));
+    // The redesigned row shows its seconds slider only in custom mode.
+    const customSlider = durationSlider(panel);
+    const isCustom = !!customSlider || customButtons.some((bText) => selected(rowChoice(panel, 'duration', bText)));
     snapshot.duration.mode = isCustom ? 'custom' : 'auto';
-    const seconds = durationRow!.querySelector<HTMLInputElement>('input[type="number"]')?.value;
-    if (seconds && Number.isFinite(Number(seconds))) snapshot.duration.seconds = Number(seconds);
+    const seconds = customSlider
+      ? sliderValue(customSlider)
+      : Number(durationRow!.querySelector<HTMLInputElement>('input[type="number"]')?.value || Number.NaN);
+    if (Number.isFinite(seconds)) snapshot.duration.seconds = seconds;
   });
 
   const maxModeRow = rowFor(panel, 'maxMode');
   readField('maxMode', !!maxModeRow, () => {
     const onButtons = getAllHostLocales().map((l) => l.rows.maxMode.on);
-    snapshot.maxMode = onButtons.some((bText) => selected(rowButton(panel, 'maxMode', bText)));
+    snapshot.maxMode = onButtons.some((bText) => selected(rowChoice(panel, 'maxMode', bText)));
   });
 
   const weirdnessSlider = slider(panel, 'weirdness');
-  readField('weirdness', !!weirdnessSlider, () => { snapshot.weirdness = Number(weirdnessSlider!.getAttribute('aria-valuenow') ?? snapshot.weirdness); });
+  readField('weirdness', !!weirdnessSlider, () => { snapshot.weirdness = finiteOr(sliderValue(weirdnessSlider), snapshot.weirdness); });
 
   const styleInfluenceSlider = slider(panel, 'styleInfluence');
-  readField('styleInfluence', !!styleInfluenceSlider, () => { snapshot.styleInfluence = Number(styleInfluenceSlider!.getAttribute('aria-valuenow') ?? snapshot.styleInfluence); });
+  readField('styleInfluence', !!styleInfluenceSlider, () => { snapshot.styleInfluence = finiteOr(sliderValue(styleInfluenceSlider), snapshot.styleInfluence); });
 
   const variationSlider = slider(panel, 'variation');
-  readField('variation', !!variationSlider, () => { snapshot.variation = Number(variationSlider!.getAttribute('aria-valuenow') ?? snapshot.variation); });
+  readField('variation', !!variationSlider, () => { snapshot.variation = finiteOr(sliderValue(variationSlider), snapshot.variation); });
 
   // Only present once an audio reference (upload/remix) is attached, so
   // this legitimately falls into `unreadable` the rest of the time.
   const audioInfluenceSlider = slider(panel, 'audioInfluence');
-  readField('audioInfluence', !!audioInfluenceSlider, () => { snapshot.audioInfluence = Number(audioInfluenceSlider!.getAttribute('aria-valuenow') ?? snapshot.audioInfluence); });
+  readField('audioInfluence', !!audioInfluenceSlider, () => { snapshot.audioInfluence = finiteOr(sliderValue(audioInfluenceSlider), snapshot.audioInfluence); });
 
   const personalizationRow = rowFor(panel, 'personalization');
   readField('personalization', !!personalizationRow, () => {
     const onButtons = getAllHostLocales().map((l) => l.rows.personalization.on);
     const myTasteButtons = getAllHostLocales().map((l) => l.rows.personalization.myTaste);
-    snapshot.personalization.enabled = onButtons.some((bText) => selected(rowButton(panel, 'personalization', bText)));
+    snapshot.personalization.enabled = onButtons.some((bText) => selected(rowChoice(panel, 'personalization', bText)));
     let tasteName: string | undefined;
     for (const bText of myTasteButtons) {
-      const btn = rowButton(panel, 'personalization', bText);
+      const btn = rowChoice(panel, 'personalization', bText);
       if (btn && text(btn)) {
         tasteName = text(btn);
         break;
@@ -384,8 +426,15 @@ function rowFor(panel: HTMLElement, target: 'vocalGender' | 'duration' | 'maxMod
   });
 }
 
-function selected(button: HTMLButtonElement | undefined): boolean {
+// A row option is either a toggle button (vocal gender, and every row before
+// Suno's late-2026 redesign) or a native radio input inside a
+// `<fieldset aria-labelledby>` (duration, Max Mode, personalization since that
+// redesign; confirmed on the live site, 2026-12-12).
+type OptionChoice = HTMLButtonElement | HTMLInputElement;
+
+function selected(button: OptionChoice | undefined): boolean {
   if (!button) return false;
+  if (button instanceof HTMLInputElement) return button.checked;
   // Confirmed from production DOM: the toggle buttons carry
   // data-selected="true"/"false" directly. Prefer that stable attribute
   // over the button's class list, whose "selected" variant name has
@@ -395,12 +444,22 @@ function selected(button: HTMLButtonElement | undefined): boolean {
   return button.className.includes('hxc-btn-variant-standard');
 }
 
-function rowButton(panel: HTMLElement, rowTarget: 'vocalGender' | 'duration' | 'maxMode' | 'personalization' | string, buttonText: string): HTMLButtonElement | undefined {
+function rowChoice(panel: HTMLElement, rowTarget: 'vocalGender' | 'duration' | 'maxMode' | 'personalization' | string, buttonText: string): OptionChoice | undefined {
   const row = rowFor(panel, rowTarget);
-  return visible([...row?.querySelectorAll<HTMLButtonElement>('button') ?? []].filter((button) => text(button) === buttonText));
+  if (!row) return undefined;
+  const button = visible([...row.querySelectorAll<HTMLButtonElement>('button')].filter((candidate) => text(candidate) === buttonText));
+  if (button) return button;
+  // A radio is visually hidden (1px box), so its label decides visibility.
+  // Its `value` (on/off/custom/auto) is language-independent; the label text
+  // matches the localized row labels like the button path does.
+  return [...row.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((radio) => {
+    const label = radio.closest('label') ?? undefined;
+    const matches = text(label) === buttonText || radio.value.toLowerCase() === buttonText.toLowerCase();
+    return matches && !!visible([label ?? radio]);
+  });
 }
 
-function clickIfNeeded(button: HTMLButtonElement | undefined, needed: boolean): boolean {
+function clickIfNeeded(button: OptionChoice | undefined, needed: boolean): boolean {
   if (!button || !needed || button.disabled) return !!button && !needed;
   button.click();
   return true;
@@ -412,10 +471,52 @@ function slider(panel: HTMLElement, target: keyof SunoHostSliders | string): HTM
     : [target];
 
   for (const label of labels) {
-    const match = visible(panel.querySelectorAll<HTMLElement>(`[role="slider"][aria-label="${label}"]`));
+    const match = visible(panel.querySelectorAll<HTMLElement>(sliderSelector(label)));
     if (match) return match;
   }
   return undefined;
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function sliderValue(element: HTMLElement | undefined): number {
+  if (!element) return Number.NaN;
+  const aria = element.getAttribute('aria-valuenow');
+  if (aria !== null) return Number(aria);
+  return element instanceof HTMLInputElement ? Number(element.value) : Number.NaN;
+}
+
+// A native range input silently snaps an off-step or out-of-range value, so
+// the target must be snapped the same way first - otherwise the read-back
+// never matches and setSlider() would step back and forth until its guard.
+function snapToSliderRange(element: HTMLElement, value: number): number {
+  if (!(element instanceof HTMLInputElement) || element.type !== 'range') return value;
+  const min = Number(element.min || 0);
+  const max = Number(element.max || 100);
+  const step = Number(element.step || 1);
+  const clamped = Math.min(max, Math.max(min, value));
+  if (!(step > 0)) return clamped;
+  return Math.min(max, min + Math.round((clamped - min) / step) * step);
+}
+
+/** The custom-duration slider (redesigned UI; labelled like its row). */
+function durationSlider(panel: HTMLElement): HTMLElement | undefined {
+  for (const label of getRowLabels('duration')) {
+    const match = slider(panel, label);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+// In custom mode the redesigned duration row replaces its Custom/Auto radios
+// with the slider plus a "Reset to auto: Duration" button in the label line.
+// That button's aria-label is localized, so find it structurally: the row's
+// only button that is not the "more information" (aria-haspopup) trigger.
+function durationResetButton(panel: HTMLElement): HTMLButtonElement | undefined {
+  const row = rowFor(panel, 'duration');
+  return visible([...row?.querySelectorAll<HTMLButtonElement>('button') ?? []].filter((button) => !button.hasAttribute('aria-haspopup')));
 }
 
 async function settle(): Promise<void> {
@@ -484,20 +585,40 @@ async function trySliderFastCommit(panel: HTMLElement, target: keyof SunoHostSli
   return Number(committedElement?.getAttribute('aria-valuenow')) === value;
 }
 
-async function setSlider(target: keyof SunoHostSliders | string, value: number): Promise<boolean> {
+// Confirmed on the live site (2026-12-12): setting a redesigned slider's
+// native range input through the value setter plus bubbling input/change
+// commits Suno's real state - the value survives collapsing and re-expanding
+// "More Options", and the heading starts listing the changed field.
+async function tryRangeInputCommit(target: keyof SunoHostSliders | string, value: number): Promise<boolean> {
+  const panel = optionPanel();
+  const element = panel && slider(panel, target);
+  if (!(element instanceof HTMLInputElement)) return false;
+  nativeSetValue(element, String(value));
+  await settle();
+  const committedPanel = optionPanel();
+  return sliderValue(committedPanel && slider(committedPanel, target)) === value;
+}
+
+function isSliderDisabled(element: HTMLElement): boolean {
+  return element.getAttribute('aria-disabled') === 'true' || (element instanceof HTMLInputElement && element.disabled);
+}
+
+async function setSlider(target: keyof SunoHostSliders | string, requested: number): Promise<boolean> {
   const startPanel = optionPanel();
   const startElement = startPanel && slider(startPanel, target);
-  if (!startElement || startElement.getAttribute('aria-disabled') === 'true') return false;
-  if (Number(startElement.getAttribute('aria-valuenow')) === value) return true;
+  if (!startElement || isSliderDisabled(startElement)) return false;
+  const value = snapToSliderRange(startElement, requested);
+  if (sliderValue(startElement) === value) return true;
 
+  if (await tryRangeInputCommit(target, value)) return true;
   if (startPanel && await trySliderFastCommit(startPanel, target, value)) return true;
 
   let moved = false;
   for (let guard = 0; guard < SLIDER_STEP_GUARD; guard += 1) {
     const panel = optionPanel();
     const element = panel && slider(panel, target);
-    if (!element || element.getAttribute('aria-disabled') === 'true') return moved;
-    const current = Number(element.getAttribute('aria-valuenow'));
+    if (!element || isSliderDisabled(element)) return moved;
+    const current = sliderValue(element);
     if (!Number.isFinite(current)) return moved;
     if (current === value) return true;
     element.focus();
@@ -506,6 +627,21 @@ async function setSlider(target: keyof SunoHostSliders | string, value: number):
     await settle();
   }
   return moved;
+}
+
+// The title card's top-level block in the create form's flex column (the
+// sibling of the "More Options" card), found structurally because Suno's
+// classes are hashed. See installLayoutStyles() for why it is marked.
+function titleSection(): HTMLElement | undefined {
+  const input = titleInput();
+  const heading = optionHeading();
+  if (!input || !heading) return undefined;
+  let column: HTMLElement | null = heading.parentElement;
+  while (column && !column.contains(input)) column = column.parentElement;
+  if (!column) return undefined;
+  let section: HTMLElement = input;
+  while (section.parentElement && section.parentElement !== column) section = section.parentElement;
+  return section;
 }
 
 function titleInput(): HTMLInputElement | undefined {
@@ -1214,13 +1350,26 @@ export class SunoAdapter {
     // before this control's own host is mounted into this anchor - reading
     // offsetHeight on a later call (e.g. after Suno recreates this element
     // during a re-render) would otherwise capture the *wrapped* height.
+    //
+    // Wrapping also drops the input's vertical centering: its line shrinks to
+    // the input's own height, so the input rose ~10px. Suno anchors the
+    // filled title's floating label chip (a Base UI tooltip) to the input,
+    // so the chip rose with it and covered more of the card above (measured
+    // live, 2026-12-12: input 637 -> 627; Suno alone already overlaps ~6px).
+    // Re-adding the original offset as padding-top restores the input's
+    // native position exactly (measured back at 637).
     const anchor = this.titleAnchor();
     if (anchor && !anchor.dataset.sunoAssistantTitleWrap) {
       anchor.dataset.sunoAssistantTitleWrap = 'true';
+      const input = titleInput();
+      const inputOffset = input ? input.getBoundingClientRect().top - anchor.getBoundingClientRect().top : 0;
       anchor.style.minHeight = `${anchor.offsetHeight}px`;
+      if (inputOffset > 0) anchor.style.paddingTop = `${inputOffset}px`;
       anchor.style.height = 'auto';
       anchor.style.flexWrap = 'wrap';
     }
+    const section = titleSection();
+    if (section && !section.hasAttribute(TITLE_SECTION_ATTRIBUTE)) section.setAttribute(TITLE_SECTION_ATTRIBUTE, '');
     return anchor;
   }
 
@@ -1369,20 +1518,11 @@ export class SunoAdapter {
   }
 
   async readOtherOptions(): Promise<OtherOptionsCapture | undefined> {
-    let panel = optionPanel();
-    const heading = optionHeading();
-    const shouldOpen = !optionControlsVisible(panel);
-    if (shouldOpen && heading && !isDisabled(heading)) {
-      heading.click();
-      for (let attempt = 0; attempt < 20 && !optionControlsVisible(panel); attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        panel = optionPanel();
-      }
-    }
+    const { panel, opened } = await openOptionControls();
     if (!panel || !optionControlsVisible(panel)) return undefined;
 
     const capture = readOptionControls(panel);
-    if (shouldOpen) heading?.click();
+    if (opened) closeOptionControls();
     return capture;
   }
 
@@ -1399,6 +1539,21 @@ export class SunoAdapter {
   }
 
   async applyOtherOptions(partial: Partial<OtherOptionsSnapshot>): Promise<ApplyResult> {
+    // The preset control lives in the persistent header row, so it is
+    // usable while "More Options" is collapsed - and on the live site the
+    // collapsed controls have a zero-size box (or are not rendered at all),
+    // which made every field fail its visibility check and land in
+    // `skipped`. Open the disclosure for the duration of the apply and
+    // restore the user's collapsed state afterward, like readOtherOptions().
+    const { opened } = await openOptionControls();
+    try {
+      return await this.applyVisibleOtherOptions(partial);
+    } finally {
+      if (opened) closeOptionControls();
+    }
+  }
+
+  private async applyVisibleOtherOptions(partial: Partial<OtherOptionsSnapshot>): Promise<ApplyResult> {
     const applied: OtherOptionsKey[] = [];
     const skipped: OtherOptionsKey[] = [];
     if (!optionPanel()) return { applied, skipped: Object.keys(partial) as OtherOptionsKey[] };
@@ -1426,12 +1581,12 @@ export class SunoAdapter {
       } else {
         const loc = getHostLocale();
         const targetGender = partial.vocalGender;
-        const getGenderBtn = (gender: 'male' | 'female'): HTMLButtonElement | undefined => {
+        const getGenderBtn = (gender: 'male' | 'female'): OptionChoice | undefined => {
           const primary = loc.rows.vocalGender[gender];
-          const btn = rowButton(panel, 'vocalGender', primary);
+          const btn = rowChoice(panel, 'vocalGender', primary);
           if (btn) return btn;
           for (const otherLoc of getAllHostLocales()) {
-            const fallbackBtn = rowButton(panel, 'vocalGender', otherLoc.rows.vocalGender[gender]);
+            const fallbackBtn = rowChoice(panel, 'vocalGender', otherLoc.rows.vocalGender[gender]);
             if (fallbackBtn) return fallbackBtn;
           }
           return undefined;
@@ -1456,27 +1611,43 @@ export class SunoAdapter {
       } else {
         const loc = getHostLocale();
         const mode = partial.duration.mode;
-        const getDurationBtn = (m: 'custom' | 'auto'): HTMLButtonElement | undefined => {
+        const getDurationBtn = (m: 'custom' | 'auto'): OptionChoice | undefined => {
           const primary = loc.rows.duration[m];
-          const btn = rowButton(panel, 'duration', primary);
+          const btn = rowChoice(panel, 'duration', primary);
           if (btn) return btn;
           for (const otherLoc of getAllHostLocales()) {
-            const fallbackBtn = rowButton(panel, 'duration', otherLoc.rows.duration[m]);
+            const fallbackBtn = rowChoice(panel, 'duration', otherLoc.rows.duration[m]);
             if (fallbackBtn) return fallbackBtn;
           }
           return undefined;
         };
 
-        const modeButton = getDurationBtn(mode);
-        let okay = clickIfNeeded(modeButton, !selected(modeButton));
-        if (partial.duration.mode === 'custom' && partial.duration.seconds !== undefined) {
+        // Redesigned UI: in custom mode the Custom/Auto radios are replaced
+        // by the seconds slider, and Auto comes back via a reset button.
+        const isCustomNow = !!durationSlider(panel);
+        let okay: boolean;
+        if (mode === 'auto') {
+          const autoButton = getDurationBtn('auto');
+          okay = isCustomNow
+            ? clickIfNeeded(autoButton ?? durationResetButton(panel), true)
+            : clickIfNeeded(autoButton, !selected(autoButton));
+        } else {
+          const customButton = isCustomNow ? undefined : getDurationBtn('custom');
+          okay = isCustomNow || clickIfNeeded(customButton, !selected(customButton));
+        }
+        if (okay && mode === 'custom' && partial.duration.seconds !== undefined) {
           await settle();
-          // The seconds input can only appear once the mode switch above
+          // The seconds control can only appear once the mode switch above
           // has actually rendered, so look it up fresh again afterward.
           const freshPanel = optionPanel() ?? panel;
-          const input = rowFor(freshPanel, 'duration')?.querySelector<HTMLInputElement>('input[type="number"]');
-          if (input) nativeSetValue(input, String(partial.duration.seconds));
-          else okay = false;
+          const sliderLabel = getRowLabels('duration').find((label) => slider(freshPanel, label));
+          if (sliderLabel) {
+            okay = await setSlider(sliderLabel, partial.duration.seconds);
+          } else {
+            const input = rowFor(freshPanel, 'duration')?.querySelector<HTMLInputElement>('input[type="number"]');
+            if (input) nativeSetValue(input, String(partial.duration.seconds));
+            else okay = false;
+          }
         }
         success('duration', okay);
       }
@@ -1489,12 +1660,12 @@ export class SunoAdapter {
       } else {
         const loc = getHostLocale();
         const stateKey = partial.maxMode ? 'on' : 'off';
-        const getMaxModeBtn = (): HTMLButtonElement | undefined => {
+        const getMaxModeBtn = (): OptionChoice | undefined => {
           const primary = loc.rows.maxMode[stateKey];
-          const btn = rowButton(panel, 'maxMode', primary);
+          const btn = rowChoice(panel, 'maxMode', primary);
           if (btn) return btn;
           for (const otherLoc of getAllHostLocales()) {
-            const fallbackBtn = rowButton(panel, 'maxMode', otherLoc.rows.maxMode[stateKey]);
+            const fallbackBtn = rowChoice(panel, 'maxMode', otherLoc.rows.maxMode[stateKey]);
             if (fallbackBtn) return fallbackBtn;
           }
           return undefined;
@@ -1527,12 +1698,12 @@ export class SunoAdapter {
       } else {
         const loc = getHostLocale();
         const stateKey = partial.personalization.enabled ? 'on' : 'off';
-        const getPersonalizationBtn = (): HTMLButtonElement | undefined => {
+        const getPersonalizationBtn = (): OptionChoice | undefined => {
           const primary = loc.rows.personalization[stateKey];
-          const btn = rowButton(panel, 'personalization', primary);
+          const btn = rowChoice(panel, 'personalization', primary);
           if (btn) return btn;
           for (const otherLoc of getAllHostLocales()) {
-            const fallbackBtn = rowButton(panel, 'personalization', otherLoc.rows.personalization[stateKey]);
+            const fallbackBtn = rowChoice(panel, 'personalization', otherLoc.rows.personalization[stateKey]);
             if (fallbackBtn) return fallbackBtn;
           }
           return undefined;
@@ -1632,22 +1803,52 @@ export class SunoAdapter {
     };
   }
 
+  /**
+   * Installs document-level layout rules for the extension's own hosts that
+   * depend on Suno's state, and returns their remover. They live in the page
+   * (not in a host's Shadow DOM) because they must see the host's siblings.
+   */
+  installLayoutStyles(): () => void {
+    const style = document.createElement('style');
+    style.dataset.sunoCreateAssistant = 'layout';
+    // Suno shows a filled input's label as a persistent floating chip (a
+    // Base UI tooltip, portal-rendered, pointer-events: none) above the
+    // input, and marks the input with data-popup-open exactly while the chip
+    // shows: it disappears when the field is empty or "More Options" is
+    // collapsed (confirmed live, 2026-12-12). The chip reaches 27px above
+    // the Exclude styles card, so the presets row mounted right above that
+    // card (12px bottom margin inside its shadow) was half covered. 20px more
+    // leaves ~5px of clearance, only while the chip is actually there.
+    //
+    // The title's chip reaches 34px above the title card, past the 16px
+    // column gap, and covered the frame of whatever ends the "More Options"
+    // card: Suno's own Personalize card when expanded (Suno alone overlaps
+    // it by ~6px), the presets row when collapsed - both end 12px above the
+    // card's bottom. 10px more space above the title card while its chip is
+    // shown leaves ~4px of clearance in both states (measured live).
+    style.textContent = [
+      'suno-create-assistant[data-suno-create-assistant="presets"]:has(+ * input[data-popup-open]) { margin-bottom: 20px; }',
+      `[${TITLE_SECTION_ATTRIBUTE}]:has(input[data-popup-open]) { margin-top: 10px; }`,
+    ].join('\n');
+    document.head.append(style);
+    return () => style.remove();
+  }
+
   sidebarPlacement(): Placement | undefined {
-    // Every candidate must be *visible*, not merely present: on the live site
-    // a[href="/hooks"] exists only inside the mobile bottom nav (display: none
-    // on desktop), so accepting the first match put the button in an element
-    // that never renders.
-    const isShown = (element: HTMLElement | null | undefined): element is HTMLElement => !!element && !!visible([element]);
-    const hooks = document.querySelector<HTMLElement>('a[href="/hooks"]');
-    if (isShown(hooks)) return { anchor: hooks, position: 'afterend' };
-
-    const profile = document.querySelector<HTMLElement>('.group\\/profile-row, [data-testid="profile-menu-button"]')?.closest<HTMLElement>('.hxc-btn-split-root')
-      ?? document.querySelector<HTMLElement>('a[href^="/@"]')?.closest<HTMLElement>('.hxc-btn-split-root');
-    if (isShown(profile)) return { anchor: profile, position: 'beforebegin' };
-
-    const navContainer = document.querySelector<HTMLElement>('a[href="/create"], a[href="/discover"], [data-testid="navbar-library-tab"]')?.parentElement;
-    if (isShown(navContainer)) return { anchor: navContainer, position: 'beforeend' };
-
+    // Confirmed on the live site (2026-12-12): the desktop sidebar's nav list
+    // (Home ... Library, then the profile row) is one persistent element, but
+    // every expand/collapse of the sidebar re-creates *all* of its items, and
+    // React then appends them after any foreign node - a host inside the list
+    // was left above Home ("the icon moves to a strange position"). The
+    // collapsed sidebar also swaps the profile split row for a plain avatar
+    // button, which used to break the profile-row anchor entirely (no button
+    // until the sidebar was expanded). Sitting right *after* the list, as its
+    // sibling, is untouched by both. Only a visible tab counts: a hidden
+    // mobile bottom nav carries the same links (a[href="/hooks"] used to be
+    // picked from there).
+    const tab = visible(document.querySelectorAll<HTMLElement>('[data-testid="navbar-library-tab"], a[href="/create"]'));
+    const navList = tab?.parentElement;
+    if (navList && visible([navList])) return { anchor: navList, position: 'afterend' };
     return undefined;
   }
 }

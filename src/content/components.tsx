@@ -362,20 +362,32 @@ export function SidebarSettingsButton({ controller }: { controller: SunoControll
   const isOpen = !!state.settings;
   const ui = getUiMessages();
 
+  // Mounted right after Suno's sidebar nav list (see
+  // SunoAdapter.sidebarPlacement), so it brings that list's own wrapper
+  // classes. The button mirrors a native nav item's markup and classes,
+  // copied from the live site (2026-12-12): `justify-start` belongs on
+  // `.hxc-btn-content` and the label needs its `.hxc-btn-label` wrapper, or
+  // the icon drifts toward the center instead of lining up with Home etc.
   return (
-    <button
-      type="button"
-      data-suno-assistant="sidebar-settings-button"
-      {...(isOpen ? { 'data-active': '' } : { 'data-inactive': '' })}
-      className="hxc-btn-base hxc-btn-variant-tertiary-legacy hxc-btn-size-mini hxc-btn-shape-pill hxc-btn-background [--hxc-btn-px:1rem] [--hxc-btn-py:0.5rem] [--hxc-btn-font-size:0.875rem] [--hxc-btn-line-height:2rem] [--hxc-btn-icon-size:1.125rem] [--hxc-btn-icon-margin-y:0.4375rem] [--hxc-btn-icon-margin-x:0rem] [--hxc-btn-content-gap:0.75rem] text-foreground-tertiary data-[active]:text-foreground-primary data-[active]:[--hxc-btn-overlay-opacity:0.5] data-[active]:hover:[--hxc-btn-overlay-opacity:0.8] data-[active]:[--hxc-btn-overlay:var(--color-background-glass-dense)] hover:text-foreground-primary focus-visible:text-foreground-primary data-[popup-open]:text-foreground-primary w-full overflow-hidden text-left justify-start cursor-pointer border-0"
-      onClick={() => controller.openSettings('display')}
-    >
-      <span aria-hidden="true" className="hxc-btn-overlay-slot hxc-btn-border" />
-      <span className="hxc-btn-content">
-        <GearIcon className="hxc-btn-icon" style={{ color: '#ea7a3b' }} />
-        <span className="overflow-hidden whitespace-nowrap transition-opacity duration-200 group-data-[show-content=false]/sidebar:opacity-0">{ui.extensionSettings}</span>
-      </span>
-    </button>
+    <div className="flex flex-col gap-px px-3">
+      <button
+        type="button"
+        data-suno-assistant="sidebar-settings-button"
+        title={ui.extensionSettings}
+        {...(isOpen ? { 'data-active': '' } : { 'data-inactive': '' })}
+        className="hxc-btn-base hxc-btn-variant-tertiary-legacy hxc-btn-size-mini type-button-small hxc-btn-shape-pill hxc-btn-background [--hxc-btn-px:1rem] [--hxc-btn-py:0.5rem] [--hxc-btn-font-size:0.875rem] [--hxc-btn-line-height:2rem] [--hxc-btn-icon-size:1.125rem] [--hxc-btn-icon-margin-y:0.4375rem] [--hxc-btn-icon-margin-x:0rem] [--hxc-btn-content-gap:0.75rem] text-foreground-tertiary data-[active]:text-foreground-primary data-[active]:[--hxc-btn-overlay-opacity:0.5] data-[active]:hover:[--hxc-btn-overlay-opacity:0.8] data-[active]:[--hxc-btn-overlay:var(--color-background-glass-dense)] hover:text-foreground-primary focus-visible:text-foreground-primary data-[popup-open]:text-foreground-primary w-full overflow-hidden text-left cursor-pointer border-0"
+        onClick={() => controller.openSettings('display')}
+      >
+        <span aria-hidden="true" className="hxc-btn-tap-target" />
+        <span aria-hidden="true" className="hxc-btn-overlay-slot hxc-btn-border" />
+        <span className="hxc-btn-content justify-start">
+          <GearIcon className="hxc-btn-icon hxc-btn-icon-start" style={{ color: '#ea7a3b' }} />
+          <span className="hxc-btn-label">
+            <span className="overflow-hidden whitespace-nowrap transition-opacity duration-200 group-data-[show-content=false]/sidebar:opacity-0">{ui.extensionSettings}</span>
+          </span>
+        </span>
+      </button>
+    </div>
   );
 }
 

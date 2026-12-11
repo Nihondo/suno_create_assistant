@@ -25,6 +25,36 @@ describe('SunoAdapter title mount anchor', () => {
     expect(adapter.titleControlAnchor()).toBe(document.querySelector('#title-row'));
     expect(document.querySelector<HTMLElement>('#title-row')!.style.flexWrap).toBe('wrap');
   });
+
+  it('marks the title card\'s top-level block in the create column for the floating-label spacing rule', () => {
+    document.body.innerHTML = `
+      <div id="column">
+        <div id="options-card"><div role="button" aria-expanded="false">その他のオプション</div></div>
+        <div id="title-section"><div><div id="title-row"><input placeholder="曲名(任意)" /></div><div>保存先…<button>Workspace</button></div></div></div>
+      </div>
+    `;
+
+    new SunoAdapter().titleControlAnchor();
+    expect(document.querySelector('[data-suno-assistant-title-section]')).toBe(document.querySelector('#title-section'));
+  });
+
+  it('keeps the input at its native vertical offset once the row wraps', () => {
+    // Wrapping shrinks the input's line to its own height; without the
+    // padding the input (and Suno's floating label chip anchored to it)
+    // rose by its original centering offset.
+    document.body.innerHTML = `
+      <section id="title-card">
+        <div id="title-row"><input placeholder="曲名(任意)" /></div>
+        <div>保存先…<button>Workspace</button></div>
+      </section>
+    `;
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+      return (this.tagName === 'INPUT' ? { top: 637, width: 300, height: 37 } : { top: 627, width: 400, height: 56 }) as DOMRect;
+    });
+
+    new SunoAdapter().titleControlAnchor();
+    expect(document.querySelector<HTMLElement>('#title-row')!.style.paddingTop).toBe('10px');
+  });
 });
 
 describe('SunoAdapter workspace switcher', () => {
@@ -232,6 +262,107 @@ describe('SunoAdapter.readOtherOptions', () => {
     document.body.innerHTML = '<div>no options here</div>';
     const adapter = new SunoAdapter();
     expect(await adapter.readOtherOptions()).toBeUndefined();
+  });
+});
+
+// Mirrors the redesigned "More Options" DOM confirmed on the live site
+// (2026-12-12): native range inputs instead of role="slider", radio inputs in
+// a labelled fieldset for duration/Max Mode/personalization, and a custom
+// duration that swaps its radios for a seconds slider plus a reset button.
+const durationRadios = `<div><span id="duration-label">長さ</span><button aria-haspopup="dialog" aria-label="長さの詳細情報"></button></div>
+  <fieldset aria-labelledby="duration-label"><label><input type="radio" name="duration" value="custom"><span>カスタム</span></label><label><input type="radio" name="duration" value="auto" checked><span>Auto</span></label></fieldset>`;
+const durationCustom = `<div><span id="duration-label">長さ</span><button aria-label="自動にリセット: 長さ"></button></div>
+  <div role="group"><div><input type="range" aria-label="長さ" aria-valuenow="180" min="10" max="360" step="5" value="180"></div></div>`;
+
+function rangeRow(label: string, value: number, max: number): string {
+  return `<div><div><span>${label}</span><button aria-haspopup="dialog" aria-label="${label}の詳細情報"></button></div>
+    <div role="group"><div><input type="range" aria-label="${label}" aria-valuenow="${value}" min="0" max="${max}" step="1" value="${value}"></div></div>
+    <label><input type="text" aria-label="${label}" value="${value}"></label></div>`;
+}
+
+function redesignedOptionsFixture(): string {
+  return `
+    <section id="options"><div role="button" aria-expanded="true">その他のオプション</div>
+      <input placeholder="スタイルを除外" />
+      <div><div><span>ボーカル性別</span><button aria-haspopup="dialog" aria-label="ボーカル性別の詳細情報"></button></div>
+        <fieldset><button data-selected="false">男性</button><button data-selected="false">女性</button></fieldset></div>
+      <div id="duration-row">${durationRadios}</div>
+      <div><div><span id="max-label">Maxモード</span><button aria-haspopup="dialog" aria-label="Maxモードの詳細情報"></button></div>
+        <fieldset aria-labelledby="max-label"><label><input type="radio" name="max" value="off" checked><span>オフ</span></label><label><input type="radio" name="max" value="on"><span>オン</span></label></fieldset></div>
+      ${rangeRow('奇抜さ', 50, 100)}
+      ${rangeRow('スタイルの影響', 50, 100)}
+      ${rangeRow('バリエーション', 1, 4)}
+      <div><div><span>パーソナライズ</span><button aria-haspopup="dialog" aria-label="パーソナライズの詳細情報"></button></div>
+        <button>マイ・テイスト</button>
+        <fieldset><label><input type="radio" name="personalize" value="off" checked><span>オフ</span></label><label><input type="radio" name="personalize" value="on"><span>オン</span></label></fieldset></div>
+    </section>
+  `;
+}
+
+// Simulates Suno's React handlers: a range input reflects its value into
+// aria-valuenow, and the duration row swaps between radios and the slider.
+function wireRedesignedOptions(): void {
+  document.addEventListener('input', (event) => {
+    const target = event.target as HTMLInputElement;
+    if (target.type === 'range') target.setAttribute('aria-valuenow', target.value);
+  });
+  const durationRow = document.querySelector<HTMLElement>('#duration-row')!;
+  durationRow.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement;
+    if (target instanceof HTMLInputElement && target.value === 'custom') durationRow.innerHTML = durationCustom;
+    else if (target.getAttribute('aria-label')?.startsWith('自動にリセット')) durationRow.innerHTML = durationRadios;
+  });
+}
+
+describe('SunoAdapter redesigned "More Options" controls', () => {
+  it('reads range inputs and radio choices', async () => {
+    document.body.innerHTML = redesignedOptionsFixture();
+    const adapter = new SunoAdapter();
+    const result = await adapter.readOtherOptions();
+
+    expect(result!.unreadable).toEqual(['audioInfluence']);
+    expect(result!.snapshot).toMatchObject({
+      vocalGender: 'none',
+      duration: { mode: 'auto' },
+      maxMode: false,
+      weirdness: 50,
+      styleInfluence: 50,
+      variation: 1,
+      personalization: { enabled: false, tasteName: 'マイ・テイスト' },
+    });
+  });
+
+  it('applies Max Mode via its radio and every slider via its range input', async () => {
+    // Reproduces "適用できなかった項目: Maxモード、奇抜さ、スタイルの影響、
+    // バリエーション": none of these were found after the redesign.
+    document.body.innerHTML = redesignedOptionsFixture();
+    wireRedesignedOptions();
+    const adapter = new SunoAdapter();
+
+    const result = await adapter.applyOtherOptions({ maxMode: true, weirdness: 30, styleInfluence: 65, variation: 0, personalization: { enabled: true } });
+
+    expect(result.skipped).toEqual([]);
+    expect(document.querySelector<HTMLInputElement>('input[name="max"][value="on"]')!.checked).toBe(true);
+    expect(document.querySelector<HTMLInputElement>('input[type="range"][aria-label="奇抜さ"]')!.value).toBe('30');
+    expect(document.querySelector<HTMLInputElement>('input[type="range"][aria-label="スタイルの影響"]')!.value).toBe('65');
+    expect(document.querySelector<HTMLInputElement>('input[type="range"][aria-label="バリエーション"]')!.value).toBe('0');
+    expect(document.querySelector<HTMLInputElement>('input[name="personalize"][value="on"]')!.checked).toBe(true);
+  });
+
+  it('switches duration to custom seconds on the slider (snapped to its step) and back to auto via the reset button', async () => {
+    document.body.innerHTML = redesignedOptionsFixture();
+    wireRedesignedOptions();
+    const adapter = new SunoAdapter();
+
+    const custom = await adapter.applyOtherOptions({ duration: { mode: 'custom', seconds: 123 } });
+    expect(custom.applied).toEqual(['duration']);
+    expect(document.querySelector<HTMLInputElement>('input[type="range"][aria-label="長さ"]')!.value).toBe('125');
+    const captured = await adapter.readOtherOptions();
+    expect(captured!.snapshot.duration).toEqual({ mode: 'custom', seconds: 125 });
+
+    const auto = await adapter.applyOtherOptions({ duration: { mode: 'auto' } });
+    expect(auto.applied).toEqual(['duration']);
+    expect(document.querySelector<HTMLInputElement>('input[name="duration"][value="auto"]')!.checked).toBe(true);
   });
 });
 
@@ -457,6 +588,44 @@ describe('SunoAdapter.applyOtherOptions', () => {
     expect(maxOnClickSeenOnConnectedElement).toBe(true);
   });
 
+  it('opens a collapsed "More Options" disclosure to apply, then restores the collapsed state', async () => {
+    // Reproduces "適用できなかった項目: Maxモード、奇抜さ、…": the preset
+    // control sits in the header row and is usable while the disclosure is
+    // collapsed, where the live controls have a zero-size box. Applying
+    // without opening it skipped every field.
+    document.body.innerHTML = optionsPanelFixture();
+    const options = document.querySelector<HTMLElement>('#options')!;
+    const heading = options.querySelector<HTMLElement>('[role="button"]')!;
+    heading.setAttribute('aria-expanded', 'false');
+    const body = document.createElement('div');
+    body.id = 'options-body';
+    body.dataset.collapsed = 'true';
+    body.append(...[...options.children].filter((child) => child !== heading));
+    options.append(body);
+    heading.addEventListener('click', () => {
+      const isExpanded = heading.getAttribute('aria-expanded') === 'true';
+      heading.setAttribute('aria-expanded', String(!isExpanded));
+      if (isExpanded) body.dataset.collapsed = 'true';
+      else delete body.dataset.collapsed;
+    });
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+      return (this.closest('[data-collapsed]') ? { width: 0, height: 0 } : { width: 100, height: 40 }) as DOMRect;
+    });
+    const weirdnessSlider = document.querySelector<HTMLElement>('[role="slider"][aria-label="奇抜さ"]')!;
+    weirdnessSlider.addEventListener('keydown', (event) => {
+      const current = Number(weirdnessSlider.getAttribute('aria-valuenow'));
+      weirdnessSlider.setAttribute('aria-valuenow', String(current + ((event as KeyboardEvent).key === 'ArrowRight' ? 1 : -1)));
+    });
+
+    const adapter = new SunoAdapter();
+    const result = await adapter.applyOtherOptions({ maxMode: true, weirdness: 53 });
+
+    expect(result.skipped).toEqual([]);
+    expect(result.applied).toEqual(['maxMode', 'weirdness']);
+    expect(weirdnessSlider.getAttribute('aria-valuenow')).toBe('53');
+    expect(heading.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('steps a slider to the exact target value, one keydown per settled frame', async () => {
     // Confirmed on the live site: firing several ArrowRight keydowns back
     // to back with no yield only moves the slider by one step in total.
@@ -658,78 +827,72 @@ describe('SunoAdapter triggerCreate', () => {
 });
 
 describe('SunoAdapter sidebarPlacement', () => {
-  it('places after hooks link when present', () => {
+  // Confirmed on the live site (2026-12-12): every expand/collapse re-creates
+  // all nav items (React appends them after any foreign node), while the list
+  // element itself persists - so the host sits right after the list.
+  it('places after the visible sidebar nav list', () => {
     document.body.innerHTML = `
-      <div class="flex flex-col gap-px px-3">
-        <a href="/discover">ホーム</a>
-        <a href="/create">作成</a>
-        <a href="/hooks">Hooks</a>
-        <div class="group/profile-row hxc-btn-split-root">nihondo</div>
-      </div>
+      <aside class="group/sidebar">
+        <div id="nav" class="flex flex-col gap-px px-3">
+          <a href="/discover">ホーム</a>
+          <a href="/create">作成</a>
+          <a href="/me" data-testid="navbar-library-tab">ライブラリ</a>
+          <div class="hxc-btn-split-root"><a href="/@someone">someone</a></div>
+        </div>
+        <div class="min-h-2 flex-1"></div>
+      </aside>
     `;
 
-    const adapter = new SunoAdapter();
-    const placement = adapter.sidebarPlacement();
-    expect(placement).toBeDefined();
-    expect(placement!.anchor).toBe(document.querySelector('a[href="/hooks"]'));
-    expect(placement!.position).toBe('afterend');
+    const placement = new SunoAdapter().sidebarPlacement();
+    expect(placement).toEqual({ anchor: document.querySelector('#nav'), position: 'afterend' });
   });
 
-  it('skips a hooks link that exists but is not rendered (mobile bottom nav) and uses the profile row', () => {
-    // Confirmed on suno.com/create: a[href="/hooks"] lives only in the mobile
-    // bottom bar, which is display:none on desktop (zero-size rect).
+  it('still finds the list in the collapsed sidebar, where the profile split row is replaced by a plain avatar button', () => {
+    document.body.innerHTML = `
+      <aside class="group/sidebar" data-collapsed="true">
+        <div id="nav" class="flex flex-col gap-px px-3">
+          <a href="/discover">ホーム</a>
+          <a href="/create">作成</a>
+          <a href="/me" data-testid="navbar-library-tab">ライブラリ</a>
+          <div><button data-testid="profile-menu-button">someone</button></div>
+        </div>
+      </aside>
+    `;
+
+    const placement = new SunoAdapter().sidebarPlacement();
+    expect(placement).toEqual({ anchor: document.querySelector('#nav'), position: 'afterend' });
+  });
+
+  it('skips the hidden mobile bottom nav, which carries the same links, and ignores the logo link', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return (this.closest('[data-mobile-nav]') ? { width: 0, height: 0 } : { width: 100, height: 40 }) as DOMRect;
     });
     document.body.innerHTML = `
-      <div class="flex flex-col gap-px px-3">
-        <a href="/discover">ホーム</a>
-        <a href="/create">作成</a>
-        <div class="group/profile-row hxc-btn-split-root">nihondo</div>
-      </div>
-      <div data-mobile-nav><a href="/hooks">Hooks</a></div>
+      <div data-mobile-nav><a href="/create">作成</a><a href="/me" data-testid="navbar-library-tab">ライブラリ</a><a href="/hooks">Hooks</a></div>
+      <aside class="group/sidebar">
+        <div id="logo"><a href="/discover">SUNO</a></div>
+        <div id="nav"><a href="/discover">ホーム</a><a href="/create">作成</a></div>
+      </aside>
     `;
 
     const placement = new SunoAdapter().sidebarPlacement();
-    expect(placement!.anchor).toBe(document.querySelector('.group\\/profile-row'));
-    expect(placement!.position).toBe('beforebegin');
-  });
-
-  it('falls back to before profile row when hooks link is absent', () => {
-    document.body.innerHTML = `
-      <div class="flex flex-col gap-px px-3">
-        <a href="/discover">ホーム</a>
-        <a href="/create">作成</a>
-        <div class="group/profile-row hxc-btn-split-root">nihondo</div>
-      </div>
-    `;
-
-    const adapter = new SunoAdapter();
-    const placement = adapter.sidebarPlacement();
-    expect(placement).toBeDefined();
-    expect(placement!.anchor).toBe(document.querySelector('.group\\/profile-row'));
-    expect(placement!.position).toBe('beforebegin');
-  });
-
-  it('falls back to nav container end when neither hooks nor profile row exist', () => {
-    document.body.innerHTML = `
-      <div id="nav" class="flex flex-col gap-px px-3">
-        <a href="/discover">ホーム</a>
-        <a href="/create">作成</a>
-      </div>
-    `;
-
-    const adapter = new SunoAdapter();
-    const placement = adapter.sidebarPlacement();
-    expect(placement).toBeDefined();
-    expect(placement!.anchor).toBe(document.querySelector('#nav'));
-    expect(placement!.position).toBe('beforeend');
+    expect(placement).toEqual({ anchor: document.querySelector('#nav'), position: 'afterend' });
   });
 
   it('returns undefined when no sidebar nav can be found', () => {
     document.body.innerHTML = '<div>no nav</div>';
-    const adapter = new SunoAdapter();
-    expect(adapter.sidebarPlacement()).toBeUndefined();
+    expect(new SunoAdapter().sidebarPlacement()).toBeUndefined();
+  });
+});
+
+describe('SunoAdapter layout styles', () => {
+  it('installs the floating-label clearance rule for the presets row and removes it on teardown', () => {
+    const remove = new SunoAdapter().installLayoutStyles();
+    const style = document.head.querySelector<HTMLStyleElement>('style[data-suno-create-assistant="layout"]');
+    expect(style?.textContent).toContain('[data-suno-create-assistant="presets"]:has(+ * input[data-popup-open])');
+    expect(style?.textContent).toContain('[data-suno-assistant-title-section]:has(input[data-popup-open])');
+    remove();
+    expect(document.head.querySelector('style[data-suno-create-assistant="layout"]')).toBeNull();
   });
 });
 

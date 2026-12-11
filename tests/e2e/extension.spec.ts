@@ -152,10 +152,10 @@ test('mounts the Suno controls beside their anchors, survives host removal, and 
     // lyrics, styles (including musical settings), presets, title, sidebar, and settings dialog.
     expect(await page.locator('suno-create-assistant').count(), extensionErrors.join('\n')).toBe(6);
 
-    // Verify sidebar settings button is mounted after hooks link, in light DOM
+    // Verify sidebar settings button is mounted right after the nav list (outside it), in light DOM
     const sidebarHost = page.locator('suno-create-assistant[data-suno-create-assistant="sidebar"]');
     await expect(sidebarHost).toHaveCount(1);
-    await expect(page.locator('a[href="/hooks"] + suno-create-assistant[data-suno-create-assistant="sidebar"]')).toHaveCount(1);
+    await expect(page.locator('aside > div.flex + suno-create-assistant[data-suno-create-assistant="sidebar"]')).toHaveCount(1);
     const sidebarButton = sidebarHost.locator('button[data-suno-assistant="sidebar-settings-button"]');
     await expect(sidebarButton).toBeVisible();
     await expect(sidebarButton).toHaveText(/拡張設定/);
@@ -359,7 +359,7 @@ test('mounts the Suno controls beside their anchors, survives host removal, and 
     const lyricsTagsTextarea = dialog.locator('textarea.suno-assistant__tags-textarea');
     await expect(lyricsTagsTextarea).toBeVisible();
     await expect(lyricsTagsTextarea).toHaveValue(/\[Verse 1\]/);
-    await lyricsTagsTextarea.fill('[Intro]\n[Solo]\n[Outro]');
+    await lyricsTagsTextarea.fill('[Intro]\n[Solo]\n[Outro]\n[Crystal-clear HD sound, ultra-clean frequency separation, precise wide stereo imaging, pristine studio mastering, warm analog tape saturation, deep sub-bass, airy shimmering highs, dynamic cinematic transitions, immersive spatial reverb tails]');
     await dialog.getByRole('button', { name: 'タグを保存' }).click();
     await expect(dialog.locator('.suno-assistant__format-saved', { hasText: '保存しました' })).toBeVisible();
 
@@ -450,6 +450,14 @@ test('mounts the Suno controls beside their anchors, survives host removal, and 
     // Verify lyrics palette updated to the newly saved tags
     await expect(lyricsHost.getByRole('button', { name: 'Solo' })).toBeVisible();
     await expect(lyricsHost.getByRole('button', { name: 'Verse 1' })).toHaveCount(0);
+    // A long tag is capped at the palette width (ellipsized) instead of
+    // overflowing the card.
+    const longTagButton = lyricsHost.getByRole('button', { name: /^Crystal-clear HD sound/ });
+    // Compared with the bordered card, not the palette: the palette itself
+    // used to overflow the card (flex-item min-width: auto), which a
+    // palette-relative check cannot see.
+    const [longTagBox, cardBox] = await Promise.all([longTagButton.boundingBox(), lyricsHost.locator('.suno-assistant--lyrics').boundingBox()]);
+    expect(longTagBox!.x + longTagBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width - 8);
 
     // Reload page with setting OFF: disclosures should stay open (aria-expanded="true")
     await page.reload();
